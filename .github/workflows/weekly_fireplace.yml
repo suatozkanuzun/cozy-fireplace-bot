@@ -1,0 +1,69 @@
+name: Weekly Fireplace Upload (2x/week)
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Çarşamba (3) ve Pazar (0) saat 20:00 TR (17:00 UTC)
+    - cron: '0 17 * * 0,3'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: FFmpeg kur
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+
+      - name: Kütüphaneleri kur
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 2 saatlik şömine videosu üret ve YouTube'a yükle
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python build_and_upload.py
+
+      - name: Kullanılan klibi flow_clips/used içine taşı
+        if: success()
+        run: |
+          if [ ! -s used_flow_clips.txt ]; then
+            echo "Taşınacak klip yok."
+            exit 0
+          fi
+          mkdir -p flow_clips/used
+          while IFS= read -r f; do
+            if [ -n "$f" ] && [ -f "$f" ]; then
+              base="$(basename "$f")"
+              dest="flow_clips/used/$base"
+              if [ -f "$dest" ]; then
+                ts="$(date +%Y%m%d_%H%M%S)"
+                dest="flow_clips/used/${ts}_$base"
+              fi
+              mv "$f" "$dest"
+              echo "Taşındı: $f -> $dest"
+            fi
+          done < used_flow_clips.txt
+          rm -f used_flow_clips.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A flow_clips
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: move used fireplace clip to used/ [skip ci]"
+            git push
+          fi
