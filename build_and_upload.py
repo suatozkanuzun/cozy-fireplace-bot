@@ -12,7 +12,6 @@ TARGET_SECONDS = 7200  # 2 saat
 OUTRO_SECONDS = 12     # Son 12 saniyede zarif Like & Subscribe kartı
 VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
 
-# Dosya adındaki anahtar kelimeye göre otomatik yüksek tıklamalı SEO paketi
 SEO_PRESETS = [
     (
         ("snow", "winter", "blizzard", "kar"),
@@ -90,7 +89,6 @@ def build_seo_pack(clip: Path) -> tuple[str, str, list[str]]:
 
 
 def create_outro_badge(out_png: Path) -> None:
-    """Son 12 saniyede görünecek zarif 'LIKE & SUBSCRIBE' alt kartı."""
     w, h = 1920, 1080
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -170,30 +168,38 @@ def has_audio(path: Path) -> bool:
 def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECONDS) -> None:
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     dur = get_duration(src)
-    if dur < 1.5:
+    if dur < 2.5:
         raise RuntimeError(f"Klip çok kısa: {dur:.2f}s")
 
     master_loop = out_mp4.parent / "master_loop.mp4"
     outro_tail = out_mp4.parent / "outro_tail.mp4"
     outro_png = out_mp4.parent / "outro_badge.png"
-    xf = min(1.0, max(0.3, dur * 0.15))
-    offset = dur - xf
+
+    # Gerçek dikişsiz döngü: mid(xf..dur-xf) + xfade(tail->head) => baş ve son kare birebir aynı!
+    xf = min(1.0, max(0.4, dur * 0.125))
+    mid_end = dur - xf
     audio_ok = has_audio(src)
 
     if audio_ok:
         fc = (
             f"[0:v]scale=1920:1080:force_original_aspect_ratio=increase,"
-            f"crop=1920:1080,setsar=1,fps=30,format=yuv420p,split=2[v1][v2];"
-            f"[v1]trim=0:{dur:.3f},setpts=PTS-STARTPTS[a];"
-            f"[v2]trim=0:{dur:.3f},setpts=PTS-STARTPTS[b];"
-            f"[a][b]xfade=transition=fade:duration={xf:.3f}:offset={offset:.3f}[v];"
-            f"[0:a]aresample=44100,asplit=2[a1][a2];"
-            f"[a1][a2]acrossfade=d={xf:.3f}:c1=tri:c2=tri[au]"
+            f"crop=1920:1080,setsar=1,fps=24,format=yuv420p,split=3[vh][vm][vt];"
+            f"[vm]trim=start={xf:.3f}:end={mid_end:.3f},setpts=PTS-STARTPTS[mid];"
+            f"[vt]trim=start={mid_end:.3f}:end={dur:.3f},setpts=PTS-STARTPTS[tail];"
+            f"[vh]trim=start=0.0:end={xf:.3f},setpts=PTS-STARTPTS[head];"
+            f"[tail][head]xfade=transition=fade:duration={xf:.3f}:offset=0.0[tr];"
+            f"[mid][tr]concat=n=2:v=1:a=0[vout];"
+            f"[0:a]aresample=44100,asplit=3[ah][am][at];"
+            f"[am]atrim=start={xf:.3f}:end={mid_end:.3f},asetpts=PTS-STARTPTS[amid];"
+            f"[at]atrim=start={mid_end:.3f}:end={dur:.3f},asetpts=PTS-STARTPTS[atail];"
+            f"[ah]atrim=start=0.0:end={xf:.3f},asetpts=PTS-STARTPTS[ahead];"
+            f"[atail][ahead]acrossfade=d={xf:.3f}:c1=tri:c2=tri[atr];"
+            f"[amid][atr]concat=n=2:v=0:a=1[aout]"
         )
         cmd_master = [
             "ffmpeg", "-y", "-i", str(src),
             "-filter_complex", fc,
-            "-map", "[v]", "-map", "[au]",
+            "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "2500k", "-bufsize", "5000k",
             "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
@@ -202,25 +208,26 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
     else:
         fc = (
             f"[0:v]scale=1920:1080:force_original_aspect_ratio=increase,"
-            f"crop=1920:1080,setsar=1,fps=30,format=yuv420p,split=2[v1][v2];"
-            f"[v1]trim=0:{dur:.3f},setpts=PTS-STARTPTS[a];"
-            f"[v2]trim=0:{dur:.3f},setpts=PTS-STARTPTS[b];"
-            f"[a][b]xfade=transition=fade:duration={xf:.3f}:offset={offset:.3f}[v]"
+            f"crop=1920:1080,setsar=1,fps=24,format=yuv420p,split=3[vh][vm][vt];"
+            f"[vm]trim=start={xf:.3f}:end={mid_end:.3f},setpts=PTS-STARTPTS[mid];"
+            f"[vt]trim=start={mid_end:.3f}:end={dur:.3f},setpts=PTS-STARTPTS[tail];"
+            f"[vh]trim=start=0.0:end={xf:.3f},setpts=PTS-STARTPTS[head];"
+            f"[tail][head]xfade=transition=fade:duration={xf:.3f}:offset=0.0[tr];"
+            f"[mid][tr]concat=n=2:v=1:a=0[vout]"
         )
         cmd_master = [
             "ffmpeg", "-y", "-i", str(src),
             "-filter_complex", fc,
-            "-map", "[v]",
+            "-map", "[vout]",
             "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "2500k", "-bufsize", "5000k",
             "-pix_fmt", "yuv420p",
             "-an",
             str(master_loop),
         ]
 
-    print(f"[FFmpeg] Master döngü hazırlanıyor ({dur:.1f}s -> xfade {xf:.2f}s)...")
+    print(f"[FFmpeg] Dikişsiz 24fps master döngü hazırlanıyor ({dur:.1f}s -> xfade {xf:.2f}s)...")
     subprocess.run(cmd_master, check=True)
 
-    # Son 12 saniyelik zarif 'LIKE & SUBSCRIBE' kapanış parçasını oluştur
     create_outro_badge(outro_png)
     if audio_ok:
         cmd_outro = [
@@ -251,7 +258,6 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
     print(f"[FFmpeg] Son {OUTRO_SECONDS}s Like & Subscribe kapanış kartı hazırlanıyor...")
     subprocess.run(cmd_outro, check=True)
 
-    # Gövdeyi yeniden encode etmeden saniyeler içinde birleştir
     body_mp4 = out_mp4.parent / "fireplace_body.mp4"
     body_sec = max(60, target_sec - OUTRO_SECONDS)
     subprocess.run(
