@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 TARGET_SECONDS = 7200  # 2 saat
 OUTRO_SECONDS = 12     # Son 12 saniyede zarif Like & Subscribe kartı
+SLOW_FACTOR = 1.45     # Ateş hızını ~%30 yavaşlatır (1.0 = normal, 1.45 = sakin ve doğal)
 VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
 
 SEO_PRESETS = [
@@ -128,18 +129,12 @@ def create_outro_badge(out_png: Path) -> None:
 def get_duration(path: Path) -> float:
     res = subprocess.run(
         [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
             str(path),
         ],
-        capture_output=True,
-        text=True,
-        check=True,
+        capture_output=True, text=True, check=True,
     )
     return float(res.stdout.strip())
 
@@ -147,43 +142,63 @@ def get_duration(path: Path) -> float:
 def has_audio(path: Path) -> bool:
     res = subprocess.run(
         [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "a",
-            "-show_entries",
-            "stream=index",
-            "-of",
-            "csv=p=0",
+            "ffprobe", "-v", "error",
+            "-select_streams", "a",
+            "-show_entries", "stream=index",
+            "-of", "csv=p=0",
             str(path),
         ],
-        capture_output=True,
-        text=True,
-        check=True,
+        capture_output=True, text=True, check=True,
     )
     return bool(res.stdout.strip())
 
 
 def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECONDS) -> None:
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    dur = get_duration(src)
-    if dur < 2.5:
-        raise RuntimeError(f"Klip çok kısa: {dur:.2f}s")
+    raw_dur = get_duration(src)
+    if raw_dur < 2.5:
+        raise RuntimeError(f"Klip çok kısa: {raw_dur:.2f}s")
 
+    audio_ok = has_audio(src)
+
+    # 1) Önce ateş hızını yumuşak ve doğal tempoya çek (SLOW_FACTOR=1.45 -> ~%30 daha sakin alev)
+    slow_src = out_mp4.parent / "slow_source.mp4"
+    atempo = max(0.5, min(1.0, 1.0 / SLOW_FACTOR))
+    if audio_ok:
+        cmd_slow = [
+            "ffmpeg", "-y", "-i", str(src),
+            "-filter_complex",
+            f"[0:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,setpts={SLOW_FACTOR:.3f}*PTS,fps=24,format=yuv420p[v];"
+            f"[0:a]aresample=44100,atempo={atempo:.4f}[a]",
+            "-map", "[v]", "-map", "[a]",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+            str(slow_src),
+        ]
+    else:
+        cmd_slow = [
+            "ffmpeg", "-y", "-i", str(src),
+            "-vf",
+            f"scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,setpts={SLOW_FACTOR:.3f}*PTS,fps=24,format=yuv420p",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "22", "-pix_fmt", "yuv420p",
+            "-an",
+            str(slow_src),
+        ]
+    print(f"[FFmpeg] Ateş hızı sakinleştiriliyor ({SLOW_FACTOR:.2f}x yavaşlatma)...")
+    subprocess.run(cmd_slow, check=True)
+
+    # 2) Gerçek dikişsiz döngü: mid(xf..dur-xf) + xfade(tail->head)
+    dur = get_duration(slow_src)
     master_loop = out_mp4.parent / "master_loop.mp4"
     outro_tail = out_mp4.parent / "outro_tail.mp4"
     outro_png = out_mp4.parent / "outro_badge.png"
 
-    # Gerçek dikişsiz döngü: mid(xf..dur-xf) + xfade(tail->head) => baş ve son kare birebir aynı!
-    xf = min(1.0, max(0.4, dur * 0.125))
+    xf = min(1.2, max(0.5, dur * 0.125))
     mid_end = dur - xf
-    audio_ok = has_audio(src)
 
     if audio_ok:
         fc = (
-            f"[0:v]scale=1920:1080:force_original_aspect_ratio=increase,"
-            f"crop=1920:1080,setsar=1,fps=24,format=yuv420p,split=3[vh][vm][vt];"
+            f"[0:v]fps=24,format=yuv420p,split=3[vh][vm][vt];"
             f"[vm]trim=start={xf:.3f}:end={mid_end:.3f},setpts=PTS-STARTPTS[mid];"
             f"[vt]trim=start={mid_end:.3f}:end={dur:.3f},setpts=PTS-STARTPTS[tail];"
             f"[vh]trim=start=0.0:end={xf:.3f},setpts=PTS-STARTPTS[head];"
@@ -197,7 +212,7 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
             f"[amid][atr]concat=n=2:v=0:a=1[aout]"
         )
         cmd_master = [
-            "ffmpeg", "-y", "-i", str(src),
+            "ffmpeg", "-y", "-i", str(slow_src),
             "-filter_complex", fc,
             "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "2500k", "-bufsize", "5000k",
@@ -207,8 +222,7 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
         ]
     else:
         fc = (
-            f"[0:v]scale=1920:1080:force_original_aspect_ratio=increase,"
-            f"crop=1920:1080,setsar=1,fps=24,format=yuv420p,split=3[vh][vm][vt];"
+            f"[0:v]fps=24,format=yuv420p,split=3[vh][vm][vt];"
             f"[vm]trim=start={xf:.3f}:end={mid_end:.3f},setpts=PTS-STARTPTS[mid];"
             f"[vt]trim=start={mid_end:.3f}:end={dur:.3f},setpts=PTS-STARTPTS[tail];"
             f"[vh]trim=start=0.0:end={xf:.3f},setpts=PTS-STARTPTS[head];"
@@ -216,7 +230,7 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
             f"[mid][tr]concat=n=2:v=1:a=0[vout]"
         )
         cmd_master = [
-            "ffmpeg", "-y", "-i", str(src),
+            "ffmpeg", "-y", "-i", str(slow_src),
             "-filter_complex", fc,
             "-map", "[vout]",
             "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "2500k", "-bufsize", "5000k",
