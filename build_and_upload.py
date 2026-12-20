@@ -6,8 +6,10 @@ from pathlib import Path
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+from PIL import Image, ImageDraw, ImageFont
 
 TARGET_SECONDS = 7200  # 2 saat
+OUTRO_SECONDS = 12     # Son 12 saniyede zarif Like & Subscribe kartı
 VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
 
 # Dosya adındaki anahtar kelimeye göre otomatik yüksek tıklamalı SEO paketi
@@ -67,6 +69,7 @@ def build_seo_pack(clip: Path) -> tuple[str, str, list[str]]:
                 "• Deep sleep & insomnia relief\n"
                 "• Studying, reading & deep work\n"
                 "• Cozy living room TV background\n\n"
+                "Enjoying the warmth? Hit Like and Subscribe to Ember Nights for new cozy fireplaces every week.\n\n"
                 "Note: Ambient visuals created with AI-assisted tools.\n\n"
                 f"{hashtags}"
             )
@@ -79,10 +82,49 @@ def build_seo_pack(clip: Path) -> tuple[str, str, list[str]]:
         "• Deep sleep & insomnia relief\n"
         "• Studying, reading & deep work\n"
         "• Cozy living room TV background\n\n"
+        "Enjoying the warmth? Hit Like and Subscribe to Ember Nights for new cozy fireplaces every week.\n\n"
         "Note: Ambient visuals created with AI-assisted tools.\n\n"
         f"{hashtags}"
     )
     return title, desc, tags
+
+
+def create_outro_badge(out_png: Path) -> None:
+    """Son 12 saniyede görünecek zarif 'LIKE & SUBSCRIBE' alt kartı."""
+    w, h = 1920, 1080
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    if os.path.exists(font_path):
+        font_main = ImageFont.truetype(font_path, 42)
+        font_sub = ImageFont.truetype(font_path, 26)
+    else:
+        font_main = ImageFont.load_default()
+        font_sub = ImageFont.load_default()
+
+    box_w, box_h = 820, 150
+    x1 = (w - box_w) // 2
+    y1 = h - 220
+    x2 = x1 + box_w
+    y2 = y1 + box_h
+
+    draw.rounded_rectangle(
+        [x1, y1, x2, y2],
+        radius=26,
+        fill=(18, 12, 8, 210),
+        outline=(235, 175, 85, 235),
+        width=3,
+    )
+
+    line1 = "LIKE  •  SUBSCRIBE"
+    line2 = "EMBER NIGHTS  —  NEW FIREPLACES EVERY WEEK"
+    b1 = draw.textbbox((0, 0), line1, font=font_main)
+    b2 = draw.textbbox((0, 0), line2, font=font_sub)
+
+    draw.text(((w - (b1[2] - b1[0])) // 2, y1 + 32), line1, font=font_main, fill=(255, 222, 165, 255))
+    draw.text(((w - (b2[2] - b2[0])) // 2, y1 + 92), line2, font=font_sub, fill=(235, 225, 210, 230))
+    img.save(out_png)
 
 
 def get_duration(path: Path) -> float:
@@ -132,6 +174,8 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
         raise RuntimeError(f"Klip çok kısa: {dur:.2f}s")
 
     master_loop = out_mp4.parent / "master_loop.mp4"
+    outro_tail = out_mp4.parent / "outro_tail.mp4"
+    outro_png = out_mp4.parent / "outro_badge.png"
     xf = min(1.0, max(0.3, dur * 0.15))
     offset = dur - xf
     audio_ok = has_audio(src)
@@ -176,13 +220,63 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
     print(f"[FFmpeg] Master döngü hazırlanıyor ({dur:.1f}s -> xfade {xf:.2f}s)...")
     subprocess.run(cmd_master, check=True)
 
-    print(f"[FFmpeg] {target_sec // 3600} saatlik video birleştiriliyor (-c copy)...")
+    # Son 12 saniyelik zarif 'LIKE & SUBSCRIBE' kapanış parçasını oluştur
+    create_outro_badge(outro_png)
+    if audio_ok:
+        cmd_outro = [
+            "ffmpeg", "-y",
+            "-stream_loop", "-1", "-i", str(master_loop),
+            "-loop", "1", "-i", str(outro_png),
+            "-filter_complex", "[1:v]format=rgba,fade=t=in:st=1:d=1.2:alpha=1[ov];[0:v][ov]overlay=0:0[v]",
+            "-map", "[v]", "-map", "0:a",
+            "-t", str(OUTRO_SECONDS),
+            "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "2500k", "-bufsize", "5000k",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+            str(outro_tail),
+        ]
+    else:
+        cmd_outro = [
+            "ffmpeg", "-y",
+            "-stream_loop", "-1", "-i", str(master_loop),
+            "-loop", "1", "-i", str(outro_png),
+            "-filter_complex", "[1:v]format=rgba,fade=t=in:st=1:d=1.2:alpha=1[ov];[0:v][ov]overlay=0:0[v]",
+            "-map", "[v]",
+            "-t", str(OUTRO_SECONDS),
+            "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "2500k", "-bufsize", "5000k",
+            "-pix_fmt", "yuv420p",
+            "-an",
+            str(outro_tail),
+        ]
+    print(f"[FFmpeg] Son {OUTRO_SECONDS}s Like & Subscribe kapanış kartı hazırlanıyor...")
+    subprocess.run(cmd_outro, check=True)
+
+    # Gövdeyi yeniden encode etmeden saniyeler içinde birleştir
+    body_mp4 = out_mp4.parent / "fireplace_body.mp4"
+    body_sec = max(60, target_sec - OUTRO_SECONDS)
     subprocess.run(
         [
             "ffmpeg", "-y",
             "-stream_loop", "-1",
             "-i", str(master_loop),
-            "-t", str(target_sec),
+            "-t", str(body_sec),
+            "-c", "copy",
+            str(body_mp4),
+        ],
+        check=True,
+    )
+
+    concat_txt = out_mp4.parent / "concat.txt"
+    concat_txt.write_text(
+        f"file '{body_mp4.resolve()}'\nfile '{outro_tail.resolve()}'\n",
+        encoding="utf-8",
+    )
+    print(f"[FFmpeg] {target_sec // 3600} saatlik video birleştiriliyor (-c copy)...")
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "concat", "-safe", "0",
+            "-i", str(concat_txt),
             "-c", "copy",
             "-movflags", "+faststart",
             str(out_mp4),
@@ -209,10 +303,14 @@ def upload_to_youtube(video_path: Path, title: str, description: str, tags: list
             "description": description,
             "tags": tags,
             "categoryId": "22",
+            "defaultLanguage": "en",
+            "defaultAudioLanguage": "en",
         },
         "status": {
             "privacyStatus": "public",
             "selfDeclaredMadeForKids": False,
+            "embeddable": True,
+            "publicStatsViewable": True,
         },
     }
     media = MediaFileUpload(str(video_path), chunksize=16 * 1024 * 1024, resumable=True, mimetype="video/mp4")
