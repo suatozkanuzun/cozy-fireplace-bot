@@ -1,5 +1,4 @@
 import os
-import re
 import subprocess
 from pathlib import Path
 
@@ -9,7 +8,8 @@ from googleapiclient.http import MediaFileUpload
 from PIL import Image, ImageDraw, ImageFont
 
 TARGET_SECONDS = 7200  # 2 saat
-OUTRO_SECONDS = 12     # Son 12 saniyede zarif Like & Subscribe kartı
+INTRO_SECONDS = 10     # İlk 10 saniyede sol alt köşede zarif Subscribe rozeti
+OUTRO_SECONDS = 12     # Son 12 saniyede Like & Subscribe kapanış kartı
 SLOW_FACTOR = 1.45     # Ateş hızını ~%30 yavaşlatır (1.0 = normal, 1.45 = sakin ve doğal)
 VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm")
 
@@ -48,6 +48,13 @@ SEO_PRESETS = [
         "Bring warm holiday magic to your living room. Soft twinkling lights, glowing embers, and natural crackling firewood—no music, no interruptions—ideal for family dinners, TV background, reading, or peaceful holiday nights.",
         ["christmas fireplace", "holiday fireplace", "cozy christmas ambience", "crackling fire sounds", "fireplace tv background", "no music fireplace", "winter holiday ambience", "warm fireplace", "2 hour fireplace", "relaxing christmas", "cozy living room", "wood fire crackling", "festive ambience", "sleep sounds", "christmas eve"],
         "#christmasfireplace #cozychristmas #fireplace #holidayambience #cracklingfire",
+    ),
+    (
+        ("castle", "tavern", "medieval", "sato"),
+        "🏰 Medieval Stone Castle Fireplace (2 HOURS) | Crackling Hearth Sounds for Reading & Sleep",
+        "Step inside a quiet medieval stone hall beside a massive arched hearth fireplace. Deep warm embers and natural crackling firewood echoing softly—no music, no talking—ideal for reading, fantasy writing, deep focus, or peaceful sleep.",
+        ["medieval fireplace", "castle fireplace", "tavern ambience", "stone hearth fireplace", "cozy fireplace", "crackling fire sounds", "no music fireplace", "reading ambience", "sleep sounds", "fantasy ambience", "2 hour fireplace", "relaxing fireplace", "fireplace tv background", "wood fire crackling", "asmr fire"],
+        "#medievalfireplace #castleambience #cozyfireplace #cracklingfire #sleepsounds",
     ),
 ]
 
@@ -89,19 +96,49 @@ def build_seo_pack(clip: Path) -> tuple[str, str, list[str]]:
     return title, desc, tags
 
 
-def create_outro_badge(out_png: Path) -> None:
+def _load_fonts(main_sz: int, sub_sz: int):
+    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    if os.path.exists(font_path):
+        return ImageFont.truetype(font_path, main_sz), ImageFont.truetype(font_path, sub_sz)
+    d = ImageFont.load_default()
+    return d, d
+
+
+def create_intro_badge(out_png: Path) -> None:
+    """Sol alt köşede küçük, zarif, rahatsız etmeyen ilk 10 saniye rozeti."""
     w, h = 1920, 1080
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-    if os.path.exists(font_path):
-        font_main = ImageFont.truetype(font_path, 42)
-        font_sub = ImageFont.truetype(font_path, 26)
-    else:
-        font_main = ImageFont.load_default()
-        font_sub = ImageFont.load_default()
+    font_main, font_sub = _load_fonts(28, 20)
+    x1, y1 = 68, h - 168
+    box_w, box_h = 560, 96
+    x2, y2 = x1 + box_w, y1 + box_h
 
+    draw.rounded_rectangle(
+        [x1, y1, x2, y2],
+        radius=18,
+        fill=(18, 12, 8, 185),
+        outline=(235, 175, 85, 210),
+        width=2,
+    )
+    draw.rounded_rectangle(
+        [x1 + 14, y1 + 18, x1 + 20, y2 - 18],
+        radius=3,
+        fill=(245, 180, 75, 240),
+    )
+    draw.text((x1 + 36, y1 + 18), "EMBER NIGHTS", font=font_main, fill=(255, 224, 170, 245))
+    draw.text((x1 + 36, y1 + 54), "Subscribe for weekly cozy fireplaces  •  No music", font=font_sub, fill=(235, 225, 210, 220))
+    img.save(out_png)
+
+
+def create_outro_badge(out_png: Path) -> None:
+    """Son 12 saniyede ortada zarif Like & Subscribe kapanış kartı."""
+    w, h = 1920, 1080
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    font_main, font_sub = _load_fonts(42, 26)
     box_w, box_h = 820, 150
     x1 = (w - box_w) // 2
     y1 = h - 220
@@ -153,6 +190,38 @@ def has_audio(path: Path) -> bool:
     return bool(res.stdout.strip())
 
 
+def _render_overlay_segment(master_loop: Path, badge_png: Path, out_mp4: Path, seg_sec: int, fade_out: bool, audio_ok: bool) -> None:
+    if fade_out:
+        fade_out_st = max(2.0, seg_sec - 1.5)
+        ov_filter = (
+            f"[1:v]format=rgba,fade=t=in:st=1.0:d=1.2:alpha=1,"
+            f"fade=t=out:st={fade_out_st:.1f}:d=1.2:alpha=1[ov];[0:v][ov]overlay=0:0[v]"
+        )
+    else:
+        ov_filter = "[1:v]format=rgba,fade=t=in:st=1.0:d=1.2:alpha=1[ov];[0:v][ov]overlay=0:0[v]"
+
+    cmd = [
+        "ffmpeg", "-y",
+        "-stream_loop", "-1", "-i", str(master_loop),
+        "-loop", "1", "-i", str(badge_png),
+        "-filter_complex", ov_filter,
+        "-map", "[v]",
+    ]
+    if audio_ok:
+        cmd += ["-map", "0:a"]
+    cmd += [
+        "-t", str(seg_sec),
+        "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "2500k", "-bufsize", "5000k",
+        "-pix_fmt", "yuv420p",
+    ]
+    if audio_ok:
+        cmd += ["-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2"]
+    else:
+        cmd += ["-an"]
+    cmd.append(str(out_mp4))
+    subprocess.run(cmd, check=True)
+
+
 def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECONDS) -> None:
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     raw_dur = get_duration(src)
@@ -161,7 +230,7 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
 
     audio_ok = has_audio(src)
 
-    # 1) Önce ateş hızını yumuşak ve doğal tempoya çek (SLOW_FACTOR=1.45 -> ~%30 daha sakin alev)
+    # 1) Ateş hızını yumuşak ve doğal tempoya çek (SLOW_FACTOR=1.45 -> ~%30 daha sakin alev)
     slow_src = out_mp4.parent / "slow_source.mp4"
     atempo = max(0.5, min(1.0, 1.0 / SLOW_FACTOR))
     if audio_ok:
@@ -190,7 +259,9 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
     # 2) Gerçek dikişsiz döngü: mid(xf..dur-xf) + xfade(tail->head)
     dur = get_duration(slow_src)
     master_loop = out_mp4.parent / "master_loop.mp4"
+    intro_head = out_mp4.parent / "intro_head.mp4"
     outro_tail = out_mp4.parent / "outro_tail.mp4"
+    intro_png = out_mp4.parent / "intro_badge.png"
     outro_png = out_mp4.parent / "outro_badge.png"
 
     xf = min(1.2, max(0.5, dur * 0.125))
@@ -242,38 +313,19 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
     print(f"[FFmpeg] Dikişsiz 24fps master döngü hazırlanıyor ({dur:.1f}s -> xfade {xf:.2f}s)...")
     subprocess.run(cmd_master, check=True)
 
-    create_outro_badge(outro_png)
-    if audio_ok:
-        cmd_outro = [
-            "ffmpeg", "-y",
-            "-stream_loop", "-1", "-i", str(master_loop),
-            "-loop", "1", "-i", str(outro_png),
-            "-filter_complex", "[1:v]format=rgba,fade=t=in:st=1:d=1.2:alpha=1[ov];[0:v][ov]overlay=0:0[v]",
-            "-map", "[v]", "-map", "0:a",
-            "-t", str(OUTRO_SECONDS),
-            "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "2500k", "-bufsize", "5000k",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
-            str(outro_tail),
-        ]
-    else:
-        cmd_outro = [
-            "ffmpeg", "-y",
-            "-stream_loop", "-1", "-i", str(master_loop),
-            "-loop", "1", "-i", str(outro_png),
-            "-filter_complex", "[1:v]format=rgba,fade=t=in:st=1:d=1.2:alpha=1[ov];[0:v][ov]overlay=0:0[v]",
-            "-map", "[v]",
-            "-t", str(OUTRO_SECONDS),
-            "-c:v", "libx264", "-preset", "medium", "-crf", "24", "-maxrate", "2500k", "-bufsize", "5000k",
-            "-pix_fmt", "yuv420p",
-            "-an",
-            str(outro_tail),
-        ]
-    print(f"[FFmpeg] Son {OUTRO_SECONDS}s Like & Subscribe kapanış kartı hazırlanıyor...")
-    subprocess.run(cmd_outro, check=True)
+    # 3) İlk 10s sol alt Subscribe rozeti (yumuşak açılış & kapanış)
+    create_intro_badge(intro_png)
+    print(f"[FFmpeg] İlk {INTRO_SECONDS}s sol alt Subscribe rozeti hazırlanıyor...")
+    _render_overlay_segment(master_loop, intro_png, intro_head, INTRO_SECONDS, fade_out=True, audio_ok=audio_ok)
 
+    # 4) Son 12s Like & Subscribe kapanış kartı
+    create_outro_badge(outro_png)
+    print(f"[FFmpeg] Son {OUTRO_SECONDS}s Like & Subscribe kapanış kartı hazırlanıyor...")
+    _render_overlay_segment(master_loop, outro_png, outro_tail, OUTRO_SECONDS, fade_out=False, audio_ok=audio_ok)
+
+    # 5) Gövdeyi -c copy ile çok hızlı döngüye al
     body_mp4 = out_mp4.parent / "fireplace_body.mp4"
-    body_sec = max(60, target_sec - OUTRO_SECONDS)
+    body_sec = max(60, target_sec - INTRO_SECONDS - OUTRO_SECONDS)
     subprocess.run(
         [
             "ffmpeg", "-y",
@@ -288,7 +340,9 @@ def build_two_hour_video(src: Path, out_mp4: Path, target_sec: int = TARGET_SECO
 
     concat_txt = out_mp4.parent / "concat.txt"
     concat_txt.write_text(
-        f"file '{body_mp4.resolve()}'\nfile '{outro_tail.resolve()}'\n",
+        f"file '{intro_head.resolve()}'\n"
+        f"file '{body_mp4.resolve()}'\n"
+        f"file '{outro_tail.resolve()}'\n",
         encoding="utf-8",
     )
     print(f"[FFmpeg] {target_sec // 3600} saatlik video birleştiriliyor (-c copy)...")
